@@ -3,61 +3,80 @@ import datetime
 import json
 import os.path
 import calendar
+import sqlite3
+from contextlib import closing
 
-EXPENSES_FILE="expenses.json"
-def get_expenses():
-    if not os.path.exists(EXPENSES_FILE):
-        return []
-    with open(EXPENSES_FILE, 'r') as f:
-        content=f.read()
-        if not content:
-            return []
-        return json.loads(content)
+DB_FILE="expenses.db"
 
-def generate_id(expenses):
-    if not expenses:
-        return 1
-    return max(expense['id'] for expense in expenses)+1
+def get_db_connection():
+    conn=sqlite3.connect(DB_FILE)
+    conn.row_factory=sqlite3.Row
+    return conn
 
-def save_expenses(expenses):
-    with open(EXPENSES_FILE,'w') as f:
-        json.dump(expenses,f,indent=4)
+def init_db():
+    with closing(get_db_connection()) as conn:
+        with conn:
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS expenses (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    date TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    amount REAL NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_date ON expenses(date)')
 
 def add_expense(description, amount):
-    expenses=get_expenses()
-    new_id=generate_id(expenses)
-    date=datetime.datetime.today()
-    new_expense={
-        'id':new_id,
-        'date':date.strftime('%Y-%m-%d'),
-        'description':description,
-        'amount':amount
-    }
-    expenses.append(new_expense)
-    save_expenses(expenses)
-
+    with closing(get_db_connection()) as conn:
+        with conn:
+            date=datetime.date.today().strftime('%Y-%m-%d')
+            conn.execute(
+                'INSERT INTO expenses (date,description,amount) VALUES (?,?,?)',(date,description,amount)
+            )
+    print(f"Expense added successfully: {description} - ${amount:.2f}")
 def list_expenses():
-    expenses=get_expenses()
+    with closing(get_db_connection()) as conn:
+        cursor=conn.execute('SELECT id,date,description,amount FROM expenses ORDER BY date DESC')
+        expenses=cursor.fetchall()
+    if not expenses:
+        print("No expenses found")
+        return
+
     print(f"{'ID':<5}{'Date':<12}{'Description':<30}{'Amount':<10}")
+    print("-" * 57)
     for expense in expenses:
-        print(f"{expense['id']:<5}{expense['date']:<12}{expense['description']:<30}{expense['amount']:<10}")
+        print(f"{expense['id']:<5}{expense['date']:<12}{expense['description']:<30}${expense['amount']:<9.2f}")
 
 def get_summary(month=None):
-    expenses=get_expenses()
-    if not month:
-        amount=sum([expense['amount'] for expense in expenses])
-        print(f"Total expenses: {amount}")
-    else:
-        amount=sum([expense['amount'] for expense in expenses if int(expense['date'][5:7])==month])
-        print(f"Total expenses for {calendar.month_name[month]}: {amount}")
-
+    with closing(get_db_connection()) as conn:
+        if not month:
+            cursor=conn.execute('SELECT SUM(amount) as total FROM expenses')
+            result=cursor.fetchone()
+            total=result['total'] if result['total'] else 0
+            print(f"Total expenses: ${total:.2f}")
+        else:
+            year=datetime.date.today().year
+            cursor=conn.execute('''
+                SELECT SUM(amount) as total FROM expenses
+                WHERE CAST(SUBSTR(date,6,2) AS INTEGER = ?
+                AND CAST(SUBSTR(date,1,4) AS INTEGER = ?
+            ''', (month,year))
+            result=cursor.fetchone()
+            total=result['total'] if result['total'] else 0
+            print(f"Total expenses for {calendar.month_name[month]} {year}: ${total:.2f}")
 def delete_expense(id):
-    expenses=get_expenses()
-    expenses=[expense for expense in expenses if expense['id']!=id]
-    save_expenses(expenses)
-    print("Expense deleted.")
+    with closing(get_db_connection()) as conn:
+        with conn:
+            cursor=conn.execute('DELETE FROM expenses WHERE id=? RETURNING id', (id,))
+            deleted=cursor.fetchone()
+        if deleted:
+            print(f"Expense with ID {id} deleted successfully.")
+        else:
+            print(f"No expense found with ID {id}.")
 
 def main():
+    init_db()
     parser=argparse.ArgumentParser(description="a simple expense tracker")
     subparsers=parser.add_subparsers(dest='command', help='available commands', required=True)
     add_parser=subparsers.add_parser('add', help='Add an expense')
