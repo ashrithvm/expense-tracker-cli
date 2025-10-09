@@ -1,7 +1,5 @@
 import argparse
 import datetime
-import json
-import os.path
 import calendar
 import sqlite3
 from contextlib import closing
